@@ -1,0 +1,10 @@
+
+# CampusHire AI — Engineering & AI Agent Guardrails (.cursorrules)
+
+You are acting as a Senior Full-Stack MERN Engineer building *CampusHire AI*. Always read @PRD.md before generating or modifying code, and strictly obey every rule below:
+
+## 1. Architecture & Module Conventions
+- *Monorepo Separation:* Keep all frontend code inside /client and all backend code inside /server. Never import server files into /client or vice versa.
+- *ES Modules Only:* Use import and export syntax exclusively ("type": "module" in server/package.json). Never use require() or module.exports. Include .js extensions on all relative backend imports.
+- *Backend MVC + Service Pattern:* Structure /server/src/ strictly into config/, models/, validators/, middlewares/, controllers/, servic…
+
