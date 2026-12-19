@@ -1,4 +1,3 @@
-import { PDFParse } from 'pdf-parse';
 import JobRole from '../models/JobRole.js';
 import ResumeScan from '../models/ResumeScan.js';
 import { analyzeResumeWithLLM } from '../services/llm.service.js';
@@ -38,7 +37,129 @@ const formatScanResponse = (scan, fallbackRole = null, includeResumeText = false
   return payload;
 };
 
-const extractTextFromPdfBuffer = async (buffer) => {
+const ensurePdfRuntimeGlobals = () => {
+  if (typeof globalThis.DOMMatrix === 'undefined') {
+    globalThis.DOMMatrix = class DOMMatrix {
+      constructor(init) {
+        this.a = 1;
+        this.b = 0;
+        this.c = 0;
+        this.d = 1;
+        this.e = 0;
+        this.f = 0;
+        if (Array.isArray(init) || ArrayBuffer.isView(init)) {
+          this.a = Number(init[0] ?? 1);
+          this.b = Number(init[1] ?? 0);
+          this.c = Number(init[2] ?? 0);
+          this.d = Number(init[3] ?? 1);
+          this.e = Number(init[4] ?? 0);
+          this.f = Number(init[5] ?? 0);
+        }
+        this.m11 = this.a;
+        this.m12 = this.b;
+        this.m21 = this.c;
+        this.m22 = this.d;
+        this.m41 = this.e;
+        this.m42 = this.f;
+      }
+      isIdentity() {
+        return this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0;
+      }
+      multiply(other) {
+        const m = new globalThis.DOMMatrix();
+        m.a = this.a * other.a + this.c * other.b;
+        m.b = this.b * other.a + this.d * other.b;
+        m.c = this.a * other.c + this.c * other.d;
+        m.d = this.b * other.c + this.d * other.d;
+        m.e = this.a * other.e + this.c * other.f + this.e;
+        m.f = this.b * other.e + this.d * other.f + this.f;
+        m.m11 = m.a;
+        m.m12 = m.b;
+        m.m21 = m.c;
+        m.m22 = m.d;
+        m.m41 = m.e;
+        m.m42 = m.f;
+        return m;
+      }
+      translate(tx = 0, ty = 0) {
+        return this.multiply(new globalThis.DOMMatrix([1, 0, 0, 1, tx, ty]));
+      }
+      scale(sx = 1, sy = sx) {
+        return this.multiply(new globalThis.DOMMatrix([sx, 0, 0, sy, 0, 0]));
+      }
+      invertSelf() {
+        const det = this.a * this.d - this.b * this.c;
+        if (!det) {
+          this.a = 1;
+          this.b = 0;
+          this.c = 0;
+          this.d = 1;
+          this.e = 0;
+          this.f = 0;
+        } else {
+          const a = this.d / det;
+          const b = -this.b / det;
+          const c = -this.c / det;
+          const d = this.a / det;
+          const e = (this.c * this.f - this.d * this.e) / det;
+          const f = (this.b * this.e - this.a * this.f) / det;
+          this.a = a;
+          this.b = b;
+          this.c = c;
+          this.d = d;
+          this.e = e;
+          this.f = f;
+        }
+        this.m11 = this.a;
+        this.m12 = this.b;
+        this.m21 = this.c;
+        this.m22 = this.d;
+        this.m41 = this.e;
+        this.m42 = this.f;
+        return this;
+      }
+      transformPoint(point = { x: 0, y: 0 }) {
+        return {
+          x: this.a * (point.x ?? 0) + this.c * (point.y ?? 0) + this.e,
+          y: this.b * (point.x ?? 0) + this.d * (point.y ?? 0) + this.f,
+        };
+      }
+    };
+  }
+
+  if (typeof globalThis.ImageData === 'undefined') {
+    globalThis.ImageData = class ImageData {
+      constructor(dataOrWidth, widthOrHeight, height) {
+        if (typeof dataOrWidth === 'number') {
+          this.width = dataOrWidth;
+          this.height = widthOrHeight;
+          this.data = new Uint8ClampedArray(this.width * this.height * 4);
+        } else {
+          this.data = dataOrWidth;
+          this.width = widthOrHeight;
+          this.height = height;
+        }
+      }
+    };
+  }
+
+  if (typeof globalThis.Path2D === 'undefined') {
+    globalThis.Path2D = class Path2D {};
+  }
+};
+
+let pdfParseModulePromise = null;
+
+const loadPdfParse = async () => {
+  ensurePdfRuntimeGlobals();
+  if (!pdfParseModulePromise) {
+    pdfParseModulePromise = import('pdf-parse');
+  }
+  return pdfParseModulePromise;
+};
+
+export const extractTextFromPdfBuffer = async (buffer) => {
+  const { PDFParse } = await loadPdfParse();
   const parser = new PDFParse({ data: new Uint8Array(buffer) });
   try {
     const parsed = await parser.getText();
@@ -112,7 +233,8 @@ export const createScan = async (req, res, next) => {
     let resumeText = '';
     try {
       resumeText = await extractTextFromPdfBuffer(req.file.buffer);
-    } catch {
+    } catch (parseError) {
+      console.error('PDF parse failed:', parseError?.message || parseError);
       res.status(400).json({
         success: false,
         message: 'Unable to parse the uploaded PDF file. Ensure it is a valid, unencrypted PDF.',
