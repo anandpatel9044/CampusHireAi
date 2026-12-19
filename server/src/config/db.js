@@ -43,9 +43,15 @@ const getConfiguredDnsServers = () => {
   return servers.length > 0 ? servers : null;
 };
 
+let cachedConnectionPromise = null;
+
 const connectWithSrvFallback = async (uri, allowDnsFallback) => {
+  const options = {
+    serverSelectionTimeoutMS: 10000,
+  };
+
   try {
-    await mongoose.connect(uri);
+    await mongoose.connect(uri, options);
   } catch (error) {
     if (!allowDnsFallback || !isSrvDnsError(error)) {
       throw error;
@@ -53,38 +59,52 @@ const connectWithSrvFallback = async (uri, allowDnsFallback) => {
 
     // Node's c-ares resolver can default to 127.0.0.1 on Windows and refuse SRV queries.
     dns.setServers(FALLBACK_DNS_SERVERS);
-    await mongoose.connect(uri);
+    await mongoose.connect(uri, options);
   }
 };
 
 /**
- * Connects Mongoose to MongoDB Atlas, falling back to public DNS resolvers
- * when Node's default resolver fails SRV/TXT discovery (e.g. Windows 127.0.0.1 stub).
+ * Connects Mongoose to MongoDB Atlas with connection caching for serverless runtimes,
+ * falling back to public DNS resolvers when Node's default resolver fails SRV/TXT discovery.
  */
 export const connectDB = async () => {
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
+  }
+
+  if (cachedConnectionPromise) {
+    return cachedConnectionPromise;
+  }
+
   const uri = process.env.MONGO_URI?.trim();
 
   if (!uri) {
-    throw new Error('MONGO_URI is not set. Add it to server/.env before starting the API.');
+    throw new Error('MONGO_URI is not set. Add it to your environment variables before starting the API.');
   }
 
   const isSrvUri = /^mongodb\+srv:\/\//i.test(uri);
   const configuredDnsServers = getConfiguredDnsServers();
 
-  try {
-    if (isSrvUri && configuredDnsServers) {
-      dns.setServers(configuredDnsServers);
-    }
+  cachedConnectionPromise = (async () => {
+    try {
+      if (isSrvUri && configuredDnsServers) {
+        dns.setServers(configuredDnsServers);
+      }
 
-    await connectWithSrvFallback(uri, isSrvUri && !configuredDnsServers);
-    console.log('MongoDB connected');
-  } catch (error) {
-    const { errorType, safeErrorMessage } = formatSafeMongoError(error, uri);
-    console.error(
-      'MongoDB connection failed. Check MONGO_URI, Atlas network access, and database credentials.',
-      errorType,
-      safeErrorMessage,
-    );
-    throw new Error('MongoDB connection failed; server startup aborted.');
-  }
+      await connectWithSrvFallback(uri, isSrvUri && !configuredDnsServers);
+      console.log('MongoDB connected');
+      return mongoose.connection;
+    } catch (error) {
+      cachedConnectionPromise = null;
+      const { errorType, safeErrorMessage } = formatSafeMongoError(error, uri);
+      console.error(
+        'MongoDB connection failed. Check MONGO_URI, Atlas network access, and database credentials.',
+        errorType,
+        safeErrorMessage,
+      );
+      throw new Error('MongoDB connection failed; check MONGO_URI and Atlas network access.');
+    }
+  })();
+
+  return cachedConnectionPromise;
 };

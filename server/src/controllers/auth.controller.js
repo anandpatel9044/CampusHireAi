@@ -10,10 +10,18 @@ const TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const OAUTH_STATE_MAX_AGE_MS = 10 * 60 * 1000;
 const JWT_ISSUER = 'campushire-ai';
 
+const getBaseCookieOptions = () => {
+  const isSecure =
+    process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL);
+  return {
+    httpOnly: true,
+    sameSite: isSecure ? 'none' : 'lax',
+    secure: isSecure,
+  };
+};
+
 const getCookieOptions = (maxAge = TOKEN_MAX_AGE_MS) => ({
-  httpOnly: true,
-  sameSite: 'lax',
-  secure: process.env.NODE_ENV === 'production',
+  ...getBaseCookieOptions(),
   maxAge,
 });
 
@@ -257,11 +265,7 @@ export const googleAuthCallback = async (req, res) => {
   const google = getGoogleConfig();
   const rawStateCookie = req.cookies?.oauth_state;
 
-  res.clearCookie('oauth_state', {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-  });
+  res.clearCookie('oauth_state', getBaseCookieOptions());
 
   if (!google.enabled) {
     res.redirect(`${clientUrl}/login?oauthError=google_not_configured`);
@@ -384,11 +388,7 @@ export const googleAuthCallback = async (req, res) => {
 };
 
 export const logout = (_req, res) => {
-  res.clearCookie('token', {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-  });
+  res.clearCookie('token', getBaseCookieOptions());
 
   res.status(200).json({
     success: true,
@@ -437,11 +437,7 @@ export const deleteMe = async (req, res, next) => {
       User.findByIdAndDelete(userId),
     ]);
 
-    res.clearCookie('token', {
-      httpOnly: true,
-      sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-    });
+    res.clearCookie('token', getBaseCookieOptions());
 
     res.status(200).json({
       success: true,
